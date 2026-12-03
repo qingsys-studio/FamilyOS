@@ -1,0 +1,13 @@
+node_modules/
+dist/
+dist-desktop/
+config.json
+config.json.bak
+*.log
+backups/
+reports/
+.env
+.env.*
+!.env.example
+*.sqlite
+*.db

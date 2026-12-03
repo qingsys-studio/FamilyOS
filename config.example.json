@@ -1,0 +1,42 @@
+{
+  "homarrUrl": "http://localhost:7575",
+  "virtualHost": "local.familyos",
+  "routing": {
+    "allowLoopback": true,
+    "allowPrivateNetwork": true,
+    "internalHosts": [
+      "familyos.test",
+      "*.familyos.test"
+    ],
+    "externalHosts": []
+  },
+  "toggleShortcut": "CommandOrControl+Shift+H",
+  "minimizeToTrayOnClose": true,
+  "apps": {
+    "notepad": {
+      "name": "记事本测试",
+      "type": "exe",
+      "path": "C:\\Windows\\System32\\notepad.exe",
+      "args": []
+    },
+    "desktop-dir": {
+      "name": "测试目录",
+      "type": "folder",
+      "path": "C:\\Windows",
+      "args": []
+    },
+    "hosts-file": {
+      "name": "Hosts 文件示例",
+      "type": "file",
+      "path": "C:\\Windows\\System32\\drivers\\etc\\hosts",
+      "args": []
+    },
+    "notepad-task": {
+      "name": "记事本任务示例",
+      "type": "task",
+      "path": "C:\\Windows\\System32\\notepad.exe",
+      "cwd": "C:\\Windows",
+      "args": []
+    }
+  }
+}

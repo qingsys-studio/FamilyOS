@@ -1,0 +1,39 @@
+{
+  "name": "family-os-desktop",
+  "version": "0.2.0",
+  "author": "Family OS",
+  "private": true,
+  "description": "Family OS Desktop — minimal Electron shell and local app interceptor",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "pack": "electron-builder --dir",
+    "build:win": "electron-builder --win nsis"
+  },
+  "build": {
+    "appId": "com.familyos.desktop",
+    "productName": "Family OS",
+    "icon": "build/icon.png",
+    "files": [
+      "main.js",
+      "preload.js",
+      "config.example.json",
+      "package.json",
+      "TOOL_INTEGRATION_GUIDE.md"
+    ],
+    "win": {
+      "icon": "build/icon.png",
+      "target": "nsis"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true
+    }
+  },
+  "devDependencies": {
+    "electron": "^33.4.11",
+    "electron-builder": "^26.18.0"
+  }
+}

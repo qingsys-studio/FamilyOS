@@ -1,0 +1,62 @@
+{
+    "schemaVersion":  1,
+    "domainSuffix":  "familyos.test",
+    "gatewayPort":  7580,
+    "gatewayContainer":  "familyos-gateway-poc",
+    "apps":  [
+                 {
+                     "id":  "ledger",
+                     "name":  "myLedger 台账系统",
+                     "description":  "个人事务、规划与人脉管理",
+                     "upstreamPort":  8091,
+                     "enabled":  true,
+                     "iconUrl":  "",
+                     "homarrAppId":  "oiifaz7ejm26fviw6qsrnta2"
+                 },
+                 {
+                     "id":  "bank",
+                     "name":  "家庭成长银行",
+                     "description":  "家庭成长与激励管理",
+                     "upstreamPort":  8090,
+                     "enabled":  true,
+                     "iconUrl":  "",
+                     "homarrAppId":  "c79gst8kg5876ghr458nd388"
+                 },
+                 {
+                     "id":  "history",
+                     "name":  "世界历史时空画布",
+                     "description":  "历史地图、时间轴与事件探索",
+                     "upstreamPort":  5180,
+                     "enabled":  true,
+                     "iconUrl":  "",
+                     "homarrAppId":  "rgzc069a4en8vr20j8m0vots"
+                 },
+                 {
+                     "id":  "browsekit",
+                     "name":  "BrowseKit 助手",
+                     "description":  "政采筛查与 AI 浏览器工作台",
+                     "upstreamPort":  3000,
+                     "enabled":  true,
+                     "iconUrl":  "http://browsekit.familyos.test:7580/static/favicon.png",
+                     "homarrAppId":  "awzojbkg7j0mxwmo8bl9ngdd"
+                 },
+                 {
+                     "id":  "publish",
+                     "name":  "Stream Distribution",
+                     "description":  "开发汇报转英文草稿并推入 Buffer",
+                     "upstreamPort":  8092,
+                     "enabled":  true,
+                     "iconUrl":  "",
+                     "homarrAppId":  ""
+                 },
+                 {
+                     "id":  "knowledge",
+                     "name":  "Knowledge Base",
+                     "description":  "知识库索引、校验与检索服务",
+                     "upstreamPort":  8093,
+                     "enabled":  true,
+                     "iconUrl":  "",
+                     "homarrAppId":  ""
+                 }
+             ]
+}

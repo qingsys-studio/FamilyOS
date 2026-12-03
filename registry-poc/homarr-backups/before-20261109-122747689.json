@@ -1,0 +1,26 @@
+[
+    {
+        "id":  "oiifaz7ejm26fviw6qsrnta2",
+        "name":  "myLedger 台账系统",
+        "description":  "个人事务、规划、日历与人脉管理系统",
+        "iconUrl":  "/api/user-medias/nb69qawtzyj7f6wzc1flkb0u",
+        "href":  "http://127.0.0.1:8091/",
+        "pingUrl":  "http://host.docker.internal:8091/"
+    },
+    {
+        "id":  "c79gst8kg5876ghr458nd388",
+        "name":  "家庭成长银行",
+        "description":  null,
+        "iconUrl":  "/api/user-medias/lo4kwrn20d1dhnrdbymh07sf",
+        "href":  "http://127.0.0.1:8090/",
+        "pingUrl":  "http://host.docker.internal:8090/"
+    },
+    {
+        "id":  "rgzc069a4en8vr20j8m0vots",
+        "name":  "世界历史时空画布",
+        "description":  null,
+        "iconUrl":  "/api/user-medias/wylnpb8jrqhd9yqrnj1fzad9",
+        "href":  "http://127.0.0.1:5180/",
+        "pingUrl":  "http://host.docker.internal:5180/"
+    }
+]

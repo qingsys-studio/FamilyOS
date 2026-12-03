@@ -1,0 +1,10 @@
+{
+  "files.watcherExclude": {
+    "**/dist/**": true,
+    "**/dist-desktop/**": true
+  },
+  "search.exclude": {
+    "**/dist": true,
+    "**/dist-desktop": true
+  }
+}

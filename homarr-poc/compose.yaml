@@ -1,0 +1,67 @@
+name: familyos-homarr-poc
+
+services:
+  homarr:
+    image: ghcr.io/homarr-labs/homarr:v2.12.0
+    container_name: familyos-homarr-poc
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:7575:7575"
+    environment:
+      SECRET_ENCRYPTION_KEY: ${SECRET_ENCRYPTION_KEY:?missing}
+      ENABLE_DOCKER: "true"
+      DOCKER_ENDPOINTS: >-
+        [{
+          "id":"local-readonly",
+          "name":"Local Docker Readonly",
+          "kind":"docker",
+          "transport":{
+            "type":"tcp",
+            "host":"docker-proxy",
+            "port":2375,
+            "allowInsecure":true
+          },
+          "capabilities":["inventory"]
+        }]
+    volumes:
+      - homarr-data:/appdata
+    networks:
+      - default
+      - docker-api
+    depends_on:
+      - docker-proxy
+
+  docker-proxy:
+    image: lscr.io/linuxserver/socket-proxy:latest
+    container_name: familyos-docker-proxy-poc
+    restart: unless-stopped
+    environment:
+      CONTAINERS: "1"
+      INFO: "1"
+      EVENTS: "1"
+      PING: "1"
+      VERSION: "1"
+      POST: "0"
+      ALLOW_ARCHIVE: "0"
+      ALLOW_EXPORT: "0"
+      ALLOW_CHANGES: "0"
+      ALLOW_LOGS: "0"
+      ALLOW_TOP: "0"
+      ALLOW_START: "0"
+      ALLOW_STOP: "0"
+      ALLOW_RESTARTS: "0"
+    read_only: true
+    tmpfs:
+      - /run
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    networks:
+      - docker-api
+
+networks:
+  docker-api:
+    internal: true
+
+volumes:
+  homarr-data:
+    name: familyos-homarr-poc-data
