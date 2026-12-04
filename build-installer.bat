@@ -21,6 +21,12 @@ if errorlevel 1 (
   pause
   exit /b 1
 )
+node --check topbar-preload.js
+if errorlevel 1 (
+  echo topbar-preload.js 语法检查失败。
+  pause
+  exit /b 1
+)
 
 echo [3/7] 在临时目录打包...
 if exist "%BUILD_OUT%" rmdir /s /q "%BUILD_OUT%"

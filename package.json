@@ -1,6 +1,6 @@
 {
   "name": "family-os-desktop",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "author": "Family OS",
   "private": true,
   "description": "Family OS Desktop — minimal Electron shell and local app interceptor",
@@ -17,6 +17,8 @@
     "files": [
       "main.js",
       "preload.js",
+      "topbar.html",
+      "topbar-preload.js",
       "config.example.json",
       "package.json",
       "TOOL_INTEGRATION_GUIDE.md"

@@ -6,10 +6,12 @@ const app = inElectron ? electronModule.app : null;
 const BrowserWindow = inElectron ? electronModule.BrowserWindow : null;
 const dialog = inElectron ? electronModule.dialog : null;
 const globalShortcut = inElectron ? electronModule.globalShortcut : null;
+const ipcMain = inElectron ? electronModule.ipcMain : null;
 const Menu = inElectron ? electronModule.Menu : null;
 const nativeImage = inElectron ? electronModule.nativeImage : null;
 const shell = inElectron ? electronModule.shell : null;
 const Tray = inElectron ? electronModule.Tray : null;
+const WebContentsView = inElectron ? electronModule.WebContentsView : null;
 const { spawn } = require('child_process');
 const fs = require('fs');
 const path = require('path');
@@ -18,6 +20,7 @@ const LAUNCH_PATH = /^\/launch\/([A-Za-z0-9][A-Za-z0-9_-]{0,63})\/?$/;
 const APP_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
 const APP_TYPES = new Set(['exe', 'folder', 'file', 'task']);
 const RECONNECT_DELAY_MS = 2000;
+const TOPBAR_HEIGHT = 36;
 const APP_VERSION = require('./package.json').version;
 const LOG_MAX_BYTES = 5 * 1024 * 1024;
 const LOG_FILE_NAME = 'family-os.jsonl';
@@ -26,9 +29,13 @@ const TRAY_ICON_DATA_URL = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAA
 
 let config = null;
 let mainWindow = null;
+let topbarView = null;
+let contentView = null;
 let tray = null;
 let isQuitting = false;
 let reconnectTimer = null;
+let homarrReconnectActive = false;
+let topbarIpcRegistered = false;
 
 function getConfigPath() {
   if (app.isPackaged) {
@@ -535,7 +542,7 @@ function parseRouting(routing) {
   };
 }
 
-function shellWebPreferences() {
+function contentWebPreferences() {
   return {
     preload: path.join(__dirname, 'preload.js'),
     contextIsolation: true,
@@ -544,16 +551,254 @@ function shellWebPreferences() {
   };
 }
 
-function createChildWindow(url) {
-  const child = new BrowserWindow({
-    width: 1280,
-    height: 800,
-    autoHideMenuBar: true,
-    webPreferences: shellWebPreferences(),
+function topbarWebPreferences() {
+  return {
+    preload: path.join(__dirname, 'topbar-preload.js'),
+    contextIsolation: true,
+    nodeIntegration: false,
+    sandbox: true,
+    partition: 'familyos-topbar',
+  };
+}
+
+function contentContents() {
+  if (!contentView || contentView.webContents.isDestroyed()) return null;
+  return contentView.webContents;
+}
+
+function parseContentUrl(rawUrl) {
+  try {
+    return new URL(rawUrl);
+  } catch {
+    return null;
+  }
+}
+
+function isHomarrOrigin(rawUrl) {
+  const parsed = parseContentUrl(rawUrl);
+  return Boolean(parsed && config && parsed.origin === config.homarrOrigin);
+}
+
+function shouldHideTopbar() {
+  if (homarrReconnectActive) return true;
+  const contents = contentContents();
+  if (!contents) return true;
+  return isHomarrOrigin(contents.getURL());
+}
+
+function layoutViews() {
+  if (!mainWindow || mainWindow.isDestroyed() || !contentView) return;
+  const { width, height } = mainWindow.getContentBounds();
+  const hideTopbar = shouldHideTopbar();
+
+  if (topbarView) {
+    if (hideTopbar) {
+      topbarView.setBounds({ x: 0, y: 0, width, height: 0 });
+      if (typeof topbarView.setVisible === 'function') {
+        topbarView.setVisible(false);
+      }
+    } else {
+      topbarView.setBounds({ x: 0, y: 0, width, height: TOPBAR_HEIGHT });
+      if (typeof topbarView.setVisible === 'function') {
+        topbarView.setVisible(true);
+      }
+    }
+  }
+
+  if (hideTopbar) {
+    contentView.setBounds({ x: 0, y: 0, width, height });
+  } else {
+    contentView.setBounds({
+      x: 0,
+      y: TOPBAR_HEIGHT,
+      width,
+      height: Math.max(0, height - TOPBAR_HEIGHT),
+    });
+  }
+}
+
+function getContentState() {
+  const contents = contentContents();
+  if (!contents) {
+    return { title: 'Family OS', host: '', url: '', canGoBack: false };
+  }
+  const url = contents.getURL();
+  const parsed = parseContentUrl(url);
+  return {
+    title: contents.getTitle() || 'Family OS',
+    host: parsed ? parsed.hostname : '',
+    url,
+    canGoBack: contents.canGoBack(),
+  };
+}
+
+function pushTopbarState() {
+  if (!topbarView || topbarView.webContents.isDestroyed()) return;
+  const state = getContentState();
+  if (mainWindow && !mainWindow.isDestroyed() && state.title) {
+    mainWindow.setTitle(state.title);
+  }
+  topbarView.webContents.send('topbar:state', state);
+}
+
+function syncContentChrome() {
+  layoutViews();
+  pushTopbarState();
+}
+
+function loadContentUrl(url) {
+  const contents = contentContents();
+  if (!contents) return;
+  homarrReconnectActive = false;
+  clearReconnectTimer();
+  contents.loadURL(url);
+}
+
+function goHome() {
+  if (!config) return;
+  loadContentUrl(config.homarrUrl);
+}
+
+function goBack() {
+  const contents = contentContents();
+  if (!contents || !contents.canGoBack()) return;
+  contents.goBack();
+}
+
+function goBackOrHome() {
+  const contents = contentContents();
+  if (!contents) return;
+  if (contents.canGoBack()) {
+    contents.goBack();
+    return;
+  }
+  goHome();
+}
+
+function reloadContent() {
+  const contents = contentContents();
+  if (!contents) return;
+  contents.reload();
+}
+
+async function hardReloadContent() {
+  const contents = contentContents();
+  if (!contents) return;
+  const ses = contents.session;
+  const pageUrl = contents.getURL();
+  const parsed = parseContentUrl(pageUrl);
+  const origin = parsed ? parsed.origin : null;
+  const protocol = parsed ? parsed.protocol : null;
+
+  try {
+    await ses.clearCache();
+    if (origin && (protocol === 'http:' || protocol === 'https:')) {
+      await ses.clearStorageData({
+        origin,
+        storages: ['serviceworkers', 'cachestorage'],
+      });
+    }
+  } catch (err) {
+    logEvent('hard-reload-cache-failed', { url: pageUrl, origin, message: err.message });
+  }
+
+  if (contents.isDestroyed()) return;
+  contents.reloadIgnoringCache();
+  logEvent('hard-reload', { url: pageUrl, origin });
+}
+
+function isTopbarSender(event) {
+  return Boolean(
+    topbarView
+    && !topbarView.webContents.isDestroyed()
+    && event
+    && event.sender === topbarView.webContents
+  );
+}
+
+function registerTopbarIpc() {
+  if (!ipcMain || topbarIpcRegistered) return;
+  topbarIpcRegistered = true;
+  ipcMain.handle('topbar:go-home', (event) => {
+    if (!isTopbarSender(event)) return false;
+    goHome();
+    return true;
   });
-  wireInterceptor(child.webContents);
-  child.loadURL(url);
-  return child;
+  ipcMain.handle('topbar:go-back', (event) => {
+    if (!isTopbarSender(event)) return false;
+    goBack();
+    return true;
+  });
+  ipcMain.handle('topbar:reload', (event) => {
+    if (!isTopbarSender(event)) return false;
+    reloadContent();
+    return true;
+  });
+  ipcMain.handle('topbar:hard-reload', (event) => {
+    if (!isTopbarSender(event)) return false;
+    hardReloadContent();
+    return true;
+  });
+}
+
+function attachKeyboardShortcuts(webContents) {
+  webContents.on('before-input-event', (event, input) => {
+    if (input.type !== 'keyDown') return;
+    const ctrl = Boolean(input.control);
+    const shift = Boolean(input.shift);
+    const alt = Boolean(input.alt);
+    const code = input.code;
+    const key = input.key;
+
+    if (code === 'F5' && ctrl && !alt) {
+      event.preventDefault();
+      hardReloadContent();
+      return;
+    }
+    if ((code === 'F5' || key === 'F5') && !ctrl && !alt && !shift) {
+      event.preventDefault();
+      reloadContent();
+      return;
+    }
+    if (ctrl && !alt && code === 'KeyR') {
+      event.preventDefault();
+      if (shift) hardReloadContent();
+      else reloadContent();
+      return;
+    }
+    if (alt && !ctrl && (code === 'Home' || key === 'Home')) {
+      event.preventDefault();
+      goHome();
+      return;
+    }
+    if (alt && !ctrl && (code === 'ArrowLeft' || key === 'ArrowLeft' || key === 'Left')) {
+      event.preventDefault();
+      goBackOrHome();
+    }
+  });
+}
+
+function attachContentContextMenu(webContents) {
+  webContents.on('context-menu', (_event, params) => {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    const template = [
+      { label: '返回看板首页', click: () => goHome() },
+      { label: '刷新', click: () => reloadContent() },
+      { label: '强制刷新（清缓存）', click: () => hardReloadContent() },
+    ];
+    const hasSelection = Boolean(params.selectionText && params.selectionText.trim());
+    if (hasSelection || params.isEditable) {
+      template.push({ type: 'separator' });
+      if (hasSelection) {
+        template.push({ role: 'copy', label: '复制' });
+      }
+      if (params.isEditable) {
+        template.push({ role: 'paste', label: '粘贴' });
+      }
+      template.push({ role: 'selectAll', label: '全选' });
+    }
+    Menu.buildFromTemplate(template).popup({ window: mainWindow });
+  });
 }
 
 function revealMainWindow() {
@@ -652,6 +897,20 @@ function createTray() {
       click: () => toggleMainWindowVisibility(),
     },
     {
+      label: '返回看板首页',
+      click: () => {
+        revealMainWindow();
+        goHome();
+      },
+    },
+    {
+      label: '清除缓存并刷新',
+      click: () => {
+        revealMainWindow();
+        hardReloadContent();
+      },
+    },
+    {
       label: '重新加载配置',
       click: () => reloadConfig(),
     },
@@ -725,8 +984,8 @@ function routeWindowOpen(webContents, url) {
   }
 
   if (isInternalUrl(parsed)) {
-    createChildWindow(url);
-    logEvent('internal-window', { url, origin: parsed.origin, hostname: normalizeHostname(parsed.hostname) });
+    loadContentUrl(url);
+    logEvent('internal-navigate', { url, origin: parsed.origin, hostname: normalizeHostname(parsed.hostname) });
     return { action: 'deny' };
   }
 
@@ -740,7 +999,37 @@ function wireInterceptor(webContents) {
   webContents.on('will-navigate', (event, url) => {
     if (handleTargetUrl(webContents, url, 'will-navigate')) {
       event.preventDefault();
+      return;
     }
+
+    let parsed;
+    try {
+      parsed = new URL(url);
+    } catch {
+      event.preventDefault();
+      openExternalHttp(url);
+      return;
+    }
+
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      event.preventDefault();
+      openExternalHttp(url);
+      return;
+    }
+
+    if (hostMatchesList(parsed.hostname, config.routing.externalHosts)) {
+      event.preventDefault();
+      logEvent('external-host', { url, hostname: normalizeHostname(parsed.hostname) });
+      openExternalHttp(url);
+      return;
+    }
+
+    if (isInternalUrl(parsed)) {
+      return;
+    }
+
+    event.preventDefault();
+    openExternalHttp(url);
   });
 }
 
@@ -755,51 +1044,122 @@ function reconnectPageUrl() {
   return `data:text/html;charset=utf-8,${encodeURIComponent(html)}`;
 }
 
-function scheduleHomarrReload(win) {
+function scheduleHomarrReload() {
   clearReconnectTimer();
   reconnectTimer = setTimeout(() => {
     reconnectTimer = null;
-    if (isQuitting || !win || win.isDestroyed()) return;
-    win.loadURL(config.homarrUrl);
+    const contents = contentContents();
+    if (isQuitting || !contents) return;
+    contents.loadURL(config.homarrUrl);
   }, RECONNECT_DELAY_MS);
 }
 
-function attachHomarrReconnect(win) {
-  const contents = win.webContents;
+function attachHomarrReconnect(contents) {
   contents.on('did-fail-load', (_event, errorCode, errorDescription, validatedURL, isMainFrame) => {
     if (!isMainFrame || errorCode === -3) return;
     if (typeof validatedURL === 'string' && validatedURL.startsWith('data:')) return;
+
+    let failedOrigin = null;
+    try {
+      failedOrigin = new URL(validatedURL).origin;
+    } catch {
+      failedOrigin = null;
+    }
+
+    if (!failedOrigin || failedOrigin !== config.homarrOrigin) {
+      logEvent('content-load-failed', { errorCode, errorDescription, url: validatedURL, origin: failedOrigin });
+      return;
+    }
+
     logEvent('homarr-load-failed', { errorCode, errorDescription, url: validatedURL });
-    scheduleHomarrReload(win);
+    homarrReconnectActive = true;
+    layoutViews();
+    scheduleHomarrReload();
     contents.loadURL(reconnectPageUrl()).catch((err) => {
       console.error(`[family-os] 无法显示重连页：${err.message}`);
     });
   });
   contents.on('did-finish-load', () => {
-    let current;
-    try {
-      current = new URL(contents.getURL());
-    } catch {
-      return;
-    }
-    if (current.origin === config.homarrOrigin) {
-      clearReconnectTimer();
-    }
-  });
-  win.on('closed', () => {
+    if (!isHomarrOrigin(contents.getURL())) return;
+    homarrReconnectActive = false;
     clearReconnectTimer();
   });
 }
 
+function lockTopbar(contents) {
+  contents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  contents.on('will-navigate', (event) => {
+    event.preventDefault();
+  });
+  attachKeyboardShortcuts(contents);
+}
+
+function attachContentView(contents) {
+  wireInterceptor(contents);
+  attachKeyboardShortcuts(contents);
+  attachContentContextMenu(contents);
+  attachHomarrReconnect(contents);
+  contents.on('did-navigate', syncContentChrome);
+  contents.on('did-navigate-in-page', syncContentChrome);
+  contents.on('page-title-updated', syncContentChrome);
+  contents.on('did-fail-load', (_event, _errorCode, _errorDescription, _validatedURL, isMainFrame) => {
+    if (!isMainFrame) return;
+    syncContentChrome();
+  });
+  contents.on('did-finish-load', syncContentChrome);
+}
+
 function createMainWindow() {
+  if (!WebContentsView) {
+    throw new Error('当前 Electron 版本不支持 WebContentsView，请升级至 Electron 30 或更高版本。');
+  }
+
   const win = new BrowserWindow({
     width: 1400,
     height: 900,
     autoHideMenuBar: true,
-    webPreferences: shellWebPreferences(),
+    backgroundColor: '#1a1b1e',
+    title: 'Family OS',
+    webPreferences: {
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
+  });
+
+  const nextTopbarView = new WebContentsView({
+    webPreferences: topbarWebPreferences(),
+  });
+  const nextContentView = new WebContentsView({
+    webPreferences: contentWebPreferences(),
   });
 
   mainWindow = win;
+  topbarView = nextTopbarView;
+  contentView = nextContentView;
+
+  win.contentView.addChildView(nextContentView);
+  win.contentView.addChildView(nextTopbarView);
+
+  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  win.webContents.on('will-navigate', (event) => {
+    event.preventDefault();
+  });
+
+  lockTopbar(nextTopbarView.webContents);
+  attachContentView(nextContentView.webContents);
+
+  nextTopbarView.webContents.on('did-finish-load', () => {
+    pushTopbarState();
+  });
+
+  layoutViews();
+  nextTopbarView.webContents.loadFile(path.join(__dirname, 'topbar.html'));
+  nextContentView.webContents.loadURL(config.homarrUrl);
+
+  win.on('resize', layoutViews);
+  win.on('maximize', layoutViews);
+  win.on('unmaximize', layoutViews);
   win.on('close', (event) => {
     if (config && config.minimizeToTrayOnClose && !isQuitting) {
       event.preventDefault();
@@ -810,12 +1170,14 @@ function createMainWindow() {
   });
   win.on('closed', () => {
     clearReconnectTimer();
-    if (mainWindow === win) mainWindow = null;
+    if (mainWindow === win) {
+      mainWindow = null;
+      topbarView = null;
+      contentView = null;
+      homarrReconnectActive = false;
+    }
   });
 
-  wireInterceptor(win.webContents);
-  attachHomarrReconnect(win);
-  win.loadURL(config.homarrUrl);
   return win;
 }
 
@@ -836,6 +1198,8 @@ const gotSingleInstanceLock = app.requestSingleInstanceLock();
 if (!gotSingleInstanceLock) {
   app.quit();
 } else {
+  registerTopbarIpc();
+
   app.on('second-instance', () => {
     focusMainFromSecondInstance();
   });

@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+  <title>Family OS</title>
+  <style>
+    html, body {
+      margin: 0;
+      height: 36px;
+      overflow: hidden;
+      background: #1a1b1e;
+      color: #e4e5e7;
+      font-family: "Segoe UI", sans-serif;
+      font-size: 12px;
+      user-select: none;
+      -webkit-user-select: none;
+    }
+    body {
+      display: flex;
+      align-items: center;
+      box-sizing: border-box;
+      border-bottom: 1px solid #2c2e33;
+    }
+    .actions {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      padding: 0 8px;
+      flex-shrink: 0;
+    }
+    button {
+      height: 24px;
+      padding: 0 8px;
+      border: 1px solid #2c2e33;
+      border-radius: 4px;
+      background: #25262b;
+      color: #e4e5e7;
+      cursor: pointer;
+      font-size: 12px;
+    }
+    button:hover:not(:disabled) {
+      background: #2c2e33;
+    }
+    button:disabled {
+      opacity: 0.45;
+      cursor: default;
+    }
+    .meta {
+      flex: 1;
+      min-width: 0;
+      display: flex;
+      align-items: center;
+      padding: 0 12px;
+    }
+    .title, .host {
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .title {
+      flex: 1;
+      min-width: 0;
+      text-align: center;
+    }
+    .host {
+      flex-shrink: 0;
+      max-width: 28%;
+      color: #9aa0a6;
+      text-align: right;
+    }
+  </style>
+</head>
+<body>
+  <div class="actions">
+    <button id="home" type="button">← 返回看板</button>
+    <button id="back" type="button">← 后退</button>
+    <button id="reload" type="button">↻ 刷新</button>
+    <button id="hard-reload" type="button">⚡ 强刷</button>
+  </div>
+  <div class="meta">
+    <span id="title" class="title">Family OS</span>
+    <span id="host" class="host"></span>
+  </div>
+  <script>
+    const api = window.familyOsTopbar;
+    const titleEl = document.getElementById('title');
+    const hostEl = document.getElementById('host');
+    const backEl = document.getElementById('back');
+    document.getElementById('home').addEventListener('click', () => api.goHome());
+    backEl.addEventListener('click', () => api.goBack());
+    document.getElementById('reload').addEventListener('click', () => api.reload());
+    document.getElementById('hard-reload').addEventListener('click', () => api.hardReload());
+    api.onStateChange((state) => {
+      titleEl.textContent = (state && state.title) || 'Family OS';
+      hostEl.textContent = (state && state.host) || '';
+      backEl.disabled = !(state && state.canGoBack);
+    });
+  </script>
+</body>
+</html>

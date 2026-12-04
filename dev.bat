@@ -17,5 +17,12 @@ if errorlevel 1 (
   exit /b 1
 )
 
+node --check topbar-preload.js
+if errorlevel 1 (
+  echo topbar-preload.js 语法检查失败。
+  pause
+  exit /b 1
+)
+
 call npm start
 exit /b %ERRORLEVEL%
