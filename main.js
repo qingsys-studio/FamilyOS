@@ -18,9 +18,13 @@ const path = require('path');
 
 const LAUNCH_PATH = /^\/launch\/([A-Za-z0-9][A-Za-z0-9_-]{0,63})\/?$/;
 const APP_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
-const APP_TYPES = new Set(['exe', 'folder', 'file', 'task']);
+const APP_TYPES = new Set(['exe', 'folder', 'file', 'task', 'service']);
 const RECONNECT_DELAY_MS = 2000;
 const TOPBAR_HEIGHT = 36;
+const SERVICE_HEALTH_PROBE_MS = 500;
+const SERVICE_TIMEOUT_DEFAULT_MS = 15000;
+const SERVICE_TIMEOUT_MAX_MS = 60000;
+const SERVICE_OUTPUT_MAX_BYTES = 256 * 1024;
 const APP_VERSION = require('./package.json').version;
 const LOG_MAX_BYTES = 5 * 1024 * 1024;
 const LOG_FILE_NAME = 'family-os.jsonl';
@@ -35,7 +39,10 @@ let tray = null;
 let isQuitting = false;
 let reconnectTimer = null;
 let homarrReconnectActive = false;
+let serviceChromeActive = false;
+let serviceChromeTitle = null;
 let topbarIpcRegistered = false;
+const wakingServices = new Set();
 
 function getConfigPath() {
   if (app.isPackaged) {
@@ -172,9 +179,15 @@ function loadConfig() {
     throw new Error('apps 必须是以 appId 为键的对象。');
   }
 
+  const routingContext = {
+    homarrOrigin: homarr.origin,
+    internalOrigins,
+    routing,
+  };
+
   const apps = {};
   for (const [appId, entry] of Object.entries(parsed.apps)) {
-    apps[appId] = parseAppEntry(appId, entry);
+    apps[appId] = parseAppEntry(appId, entry, routingContext);
   }
 
   return {
@@ -189,7 +202,23 @@ function loadConfig() {
   };
 }
 
-function parseAppEntry(appId, entry) {
+function parseHttpUrl(value, label) {
+  if (typeof value !== 'string' || value.trim() === '') {
+    throw new Error(label);
+  }
+  let parsed;
+  try {
+    parsed = new URL(value);
+  } catch {
+    throw new Error(label);
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new Error(label);
+  }
+  return parsed;
+}
+
+function parseAppEntry(appId, entry, routingContext) {
   if (!APP_ID.test(appId)) {
     throw new Error(`非法 appId：${appId}`);
   }
@@ -200,11 +229,16 @@ function parseAppEntry(appId, entry) {
     throw new Error(`应用「${appId}」缺少 name。`);
   }
   if (!APP_TYPES.has(entry.type)) {
-    throw new Error(`应用「${appId}」的 type 仅支持 exe、folder、file 或 task。`);
+    throw new Error(`应用「${appId}」的 type 仅支持 exe、folder、file、task 或 service。`);
   }
   if (typeof entry.path !== 'string' || entry.path.trim() === '' || entry.path.includes('\0')) {
     throw new Error(`应用「${appId}」的 path 无效。`);
   }
+
+  if (entry.type === 'service') {
+    return parseServiceEntry(appId, entry, routingContext);
+  }
+
   if (!Array.isArray(entry.args) || entry.args.some((arg) => typeof arg !== 'string')) {
     throw new Error(`应用「${appId}」的 args 必须是字符串数组。`);
   }
@@ -225,6 +259,62 @@ function parseAppEntry(appId, entry) {
     }
     record.cwd = entry.cwd;
   }
+  return record;
+}
+
+function parseServiceEntry(appId, entry, routingContext) {
+  let args = [];
+  if (entry.args !== undefined) {
+    if (!Array.isArray(entry.args) || entry.args.some((arg) => typeof arg !== 'string')) {
+      throw new Error(`应用「${appId}」的 args 必须是字符串数组。`);
+    }
+    args = entry.args.slice();
+  }
+
+  const target = parseHttpUrl(
+    entry.targetUrl,
+    `应用「${appId}」缺少合法的 targetUrl（仅允许 http 或 https）。`
+  );
+  if (!isInternalUrl(target, routingContext)) {
+    throw new Error(`应用「${appId}」的 targetUrl 不在内部安全边界内：${entry.targetUrl}`);
+  }
+
+  const record = {
+    name: entry.name,
+    type: entry.type,
+    path: entry.path,
+    args,
+    targetUrl: target.href,
+    timeoutMs: SERVICE_TIMEOUT_DEFAULT_MS,
+  };
+
+  if (entry.cwd !== undefined) {
+    if (typeof entry.cwd !== 'string' || entry.cwd.trim() === '' || entry.cwd.includes('\0')) {
+      throw new Error(`应用「${appId}」的 cwd 无效。`);
+    }
+    record.cwd = entry.cwd;
+  }
+
+  if (entry.healthUrl !== undefined) {
+    const health = parseHttpUrl(
+      entry.healthUrl,
+      `应用「${appId}」的 healthUrl 必须是合法的 http 或 https URL。`
+    );
+    record.healthUrl = health.href;
+  }
+
+  if (entry.timeoutMs !== undefined) {
+    if (
+      typeof entry.timeoutMs !== 'number'
+      || !Number.isInteger(entry.timeoutMs)
+      || entry.timeoutMs <= 0
+      || entry.timeoutMs > SERVICE_TIMEOUT_MAX_MS
+    ) {
+      throw new Error(`应用「${appId}」的 timeoutMs 必须是 1 到 ${SERVICE_TIMEOUT_MAX_MS} 的正整数。`);
+    }
+    record.timeoutMs = entry.timeoutMs;
+  }
+
   return record;
 }
 
@@ -301,6 +391,10 @@ function launchWhitelistedApp(webContents, appId) {
     openExistingPath(appId, entry);
     return;
   }
+  if (entry.type === 'service') {
+    launchEmbeddedService(appId, entry);
+    return;
+  }
 
   logLaunch(appId, 'rejected', { reason: 'unsupported-type', type: entry.type });
   dialog.showErrorBox('Family OS 配置错误', `应用「${entry.name}」的类型不受支持。`);
@@ -371,6 +465,228 @@ function openExistingPath(appId, entry) {
     logLaunch(appId, 'failed', { type: entry.type, message: err.message });
     dialog.showErrorBox('Family OS 打开失败', `无法打开「${entry.name}」：${err.message}`);
   });
+}
+
+function escapeHtml(value) {
+  return String(value)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function appendBoundedOutput(current, chunk) {
+  const next = `${current}${chunk.toString('utf8')}`;
+  if (next.length <= SERVICE_OUTPUT_MAX_BYTES) return next;
+  return next.slice(next.length - SERVICE_OUTPUT_MAX_BYTES);
+}
+
+function serviceStatusPageUrl(name, message, isError) {
+  const safeName = escapeHtml(name);
+  const safeMessage = escapeHtml(message);
+  const tone = isError ? '#f2b8b5' : '#e4e5e7';
+  const html = `<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><title>${safeName}</title><style>html,body{margin:0;height:100%;background:#1a1b1e;color:${tone};font-family:"Segoe UI",sans-serif;user-select:none;overflow:hidden;}main{height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:24px;box-sizing:border-box;border-top:1px solid #2c2e33;}p{margin:0;font-size:16px;text-align:center;line-height:1.6;}span{display:block;margin-top:8px;color:#9aa0a6;font-size:13px;}</style></head><body data-familyos="service-status"><main><p>${safeMessage}<span>可随时点击顶部「返回看板」</span></p></main></body></html>`;
+  return `data:text/html;charset=utf-8,${encodeURIComponent(html)}`;
+}
+
+function showServiceChrome(name, message, isError) {
+  serviceChromeActive = true;
+  serviceChromeTitle = name;
+  homarrReconnectActive = false;
+  clearReconnectTimer();
+  layoutViews();
+  pushTopbarState();
+  const contents = contentContents();
+  if (!contents) return;
+  contents.loadURL(serviceStatusPageUrl(name, message, isError)).catch((err) => {
+    console.error(`[family-os] 无法显示服务状态页：${err.message}`);
+  });
+}
+
+async function probeServiceHealth(healthUrl) {
+  if (typeof fetch !== 'function') return false;
+  try {
+    const res = await fetch(healthUrl, {
+      method: 'GET',
+      signal: AbortSignal.timeout(SERVICE_HEALTH_PROBE_MS),
+    });
+    return Boolean(res && res.ok);
+  } catch {
+    return false;
+  }
+}
+
+function lastNonEmptyLine(text) {
+  const lines = String(text).split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+  return lines.length ? lines[lines.length - 1] : '';
+}
+
+function evaluateServiceContract(stdout) {
+  const trimmed = String(stdout || '').trim();
+  if (!trimmed) return { ok: true };
+  const lastLine = lastNonEmptyLine(trimmed);
+  if (!lastLine) return { ok: true };
+  try {
+    const parsed = JSON.parse(lastLine);
+    if (parsed && typeof parsed === 'object' && parsed.ready === false) {
+      return {
+        ok: false,
+        reason: 'not-ready',
+        message: typeof parsed.message === 'string' && parsed.message.trim()
+          ? parsed.message
+          : '服务未就绪',
+      };
+    }
+  } catch {
+    return { ok: true };
+  }
+  return { ok: true };
+}
+
+function spawnServiceLauncher(entry) {
+  return new Promise((resolve) => {
+    const options = {
+      shell: false,
+      windowsHide: true,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    };
+    if (entry.cwd) {
+      let cwdStat;
+      try {
+        cwdStat = fs.statSync(entry.cwd);
+      } catch (err) {
+        resolve({ ok: false, reason: 'cwd-missing', message: `工作目录不存在（${entry.cwd}）：${err.message}` });
+        return;
+      }
+      if (!cwdStat.isDirectory()) {
+        resolve({ ok: false, reason: 'cwd-not-directory', message: `工作目录不是文件夹（${entry.cwd}）。` });
+        return;
+      }
+      options.cwd = entry.cwd;
+    }
+
+    let child;
+    try {
+      child = spawn(entry.path, entry.args, options);
+    } catch (err) {
+      resolve({ ok: false, reason: 'spawn-failed', message: err.message });
+      return;
+    }
+
+    let stdout = '';
+    let stderr = '';
+    let settled = false;
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(result);
+    };
+
+    const timer = setTimeout(() => {
+      try {
+        child.kill();
+      } catch {
+        // ignore
+      }
+      finish({ ok: false, reason: 'timeout', message: `唤醒超时（${entry.timeoutMs}ms）` });
+    }, entry.timeoutMs);
+
+    if (child.stdout) {
+      child.stdout.on('data', (chunk) => {
+        stdout = appendBoundedOutput(stdout, chunk);
+      });
+    }
+    if (child.stderr) {
+      child.stderr.on('data', (chunk) => {
+        stderr = appendBoundedOutput(stderr, chunk);
+      });
+    }
+    child.once('error', (err) => {
+      finish({ ok: false, reason: 'spawn-error', message: err.message });
+    });
+    child.once('exit', (code) => {
+      if (code !== 0) {
+        const detail = stderr.trim() || stdout.trim();
+        finish({
+          ok: false,
+          reason: 'exit-code',
+          message: detail ? `启动器退出码 ${code}：${detail}` : `启动器退出码 ${code}`,
+        });
+        return;
+      }
+      const contract = evaluateServiceContract(stdout);
+      if (!contract.ok) {
+        finish(contract);
+        return;
+      }
+      finish({ ok: true });
+    });
+  });
+}
+
+async function launchEmbeddedService(appId, entry) {
+  if (wakingServices.has(appId)) {
+    logLaunch(appId, 'service-wake-busy', { name: entry.name });
+    return;
+  }
+
+  wakingServices.add(appId);
+  const startedAt = Date.now();
+  try {
+    showServiceChrome(entry.name, `正在唤醒 ${entry.name}...`, false);
+
+    if (entry.healthUrl) {
+      const hot = await probeServiceHealth(entry.healthUrl);
+      if (hot) {
+        loadContentUrl(entry.targetUrl);
+        logLaunch(appId, 'service-hot-open', {
+          name: entry.name,
+          targetUrl: entry.targetUrl,
+          elapsedMs: Date.now() - startedAt,
+        });
+        return;
+      }
+    }
+
+    if (!fs.existsSync(entry.path)) {
+      const message = `启动器不存在：${entry.path}`;
+      showServiceChrome(entry.name, `无法唤醒 ${entry.name}：${message}`, true);
+      logLaunch(appId, 'service-wake-failed', {
+        reason: 'launcher-missing',
+        path: entry.path,
+        elapsedMs: Date.now() - startedAt,
+      });
+      return;
+    }
+
+    const result = await spawnServiceLauncher(entry);
+    if (result.ok) {
+      loadContentUrl(entry.targetUrl);
+      logLaunch(appId, 'service-cold-open', {
+        name: entry.name,
+        targetUrl: entry.targetUrl,
+        elapsedMs: Date.now() - startedAt,
+      });
+      return;
+    }
+
+    showServiceChrome(entry.name, `无法唤醒 ${entry.name}：${result.message}`, true);
+    logLaunch(appId, 'service-wake-failed', {
+      reason: result.reason,
+      message: result.message,
+      elapsedMs: Date.now() - startedAt,
+    });
+  } catch (err) {
+    showServiceChrome(entry.name, `无法唤醒 ${entry.name}：${err.message}`, true);
+    logLaunch(appId, 'service-wake-failed', {
+      reason: 'exception',
+      message: err.message,
+      elapsedMs: Date.now() - startedAt,
+    });
+  } finally {
+    wakingServices.delete(appId);
+  }
 }
 
 function handleTargetUrl(webContents, rawUrl, source) {
@@ -452,7 +768,7 @@ function hostMatchesList(hostname, rules) {
 
 function isInternalUrl(parsedUrl, overrideConfig) {
   const active = overrideConfig || config;
-  if (!parsedUrl || (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:')) {
+  if (!active || !parsedUrl || (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:')) {
     return false;
   }
   const routing = active.routing || {};
@@ -581,6 +897,7 @@ function isHomarrOrigin(rawUrl) {
 
 function shouldHideTopbar() {
   if (homarrReconnectActive) return true;
+  if (serviceChromeActive) return false;
   const contents = contentContents();
   if (!contents) return true;
   return isHomarrOrigin(contents.getURL());
@@ -620,12 +937,12 @@ function layoutViews() {
 function getContentState() {
   const contents = contentContents();
   if (!contents) {
-    return { title: 'Family OS', host: '', url: '', canGoBack: false };
+    return { title: serviceChromeTitle || 'Family OS', host: '', url: '', canGoBack: false };
   }
   const url = contents.getURL();
   const parsed = parseContentUrl(url);
   return {
-    title: contents.getTitle() || 'Family OS',
+    title: (serviceChromeActive && serviceChromeTitle) || contents.getTitle() || 'Family OS',
     host: parsed ? parsed.hostname : '',
     url,
     canGoBack: contents.canGoBack(),
@@ -642,6 +959,16 @@ function pushTopbarState() {
 }
 
 function syncContentChrome() {
+  const contents = contentContents();
+  if (contents) {
+    const url = contents.getURL();
+    if (isHomarrOrigin(url)) {
+      serviceChromeActive = false;
+      serviceChromeTitle = null;
+    } else if (parseContentUrl(url) && (url.startsWith('http:') || url.startsWith('https:'))) {
+      serviceChromeTitle = null;
+    }
+  }
   layoutViews();
   pushTopbarState();
 }
@@ -651,11 +978,17 @@ function loadContentUrl(url) {
   if (!contents) return;
   homarrReconnectActive = false;
   clearReconnectTimer();
+  if (isHomarrOrigin(url)) {
+    serviceChromeActive = false;
+    serviceChromeTitle = null;
+  }
   contents.loadURL(url);
 }
 
 function goHome() {
   if (!config) return;
+  serviceChromeActive = false;
+  serviceChromeTitle = null;
   loadContentUrl(config.homarrUrl);
 }
 

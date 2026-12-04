@@ -37,6 +37,15 @@
       "path": "C:\\Windows\\System32\\notepad.exe",
       "cwd": "C:\\Windows",
       "args": []
+    },
+    "skillbase": {
+      "name": "SkillBase",
+      "type": "service",
+      "path": "E:\\01_Work\\04_Prod\\01_Personal\\023-SkillBase\\SkillBase.exe",
+      "args": ["--headless"],
+      "healthUrl": "http://127.0.0.1:3840/api/meta",
+      "targetUrl": "http://127.0.0.1:3840/?embed=1",
+      "timeoutMs": 15000
     }
   }
 }

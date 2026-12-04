@@ -1,6 +1,6 @@
 {
   "name": "family-os-desktop",
-  "version": "0.3.0",
+  "version": "0.3.2",
   "author": "Family OS",
   "private": true,
   "description": "Family OS Desktop — minimal Electron shell and local app interceptor",
